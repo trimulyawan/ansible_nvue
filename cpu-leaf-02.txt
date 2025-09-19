@@ -1,0 +1,393 @@
+---
+# Ansible Playbook for Cumulus Linux 5.13.1 EVPN Configuration
+# Based on actual production configuration using NVUE commands
+
+- name: Configure Cumulus Linux 5.13.1 EVPN Infrastructure
+  hosts: cpu-leaf-02
+  become: yes
+  gather_facts: yes
+  vars:
+    # Device-specific variables - override in inventory
+    hostname: "cpu-leaf-02"
+    loopback_ip: "10.255.0.14"
+    mgmt_ip: "172.29.252.62"
+    mgmt_gateway: "172.29.252.1"
+    bgp_asn: "4200000014"
+    router_id: "10.255.0.14"
+    
+    # VLAN to VNI mappings
+    vlans:
+      - vlan_id: 1008
+        vni: 1008
+        description: "tenant-8 CP Server VLAN"
+        ip_address: "10.8.0.9/18"
+        vrr_address: "10.8.0.1/18"
+        vrf: "tenant-8"
+      - vlan_id: 1017
+        vni: 1017
+        description: "tenant-17 TAN VLAN"
+        ip_address: "10.17.0.9/18"
+        vrr_address: "10.17.0.1/18"
+        vrf: "tenant-17"
+      - vlan_id: 3254
+        vni: 3254
+        description: "Shared CP VLAN"
+        ip_address: "10.254.2.5/24"
+        vrr_address: "10.254.2.1/24"
+        vrf: "shared-cp"
+      - vlan_id: 3701
+        vni: 3701
+        description: "tenant-1 Public VLAN"
+        ip_address: "103.67.43.5/25"
+        vrr_address: "103.67.43.1/25"
+        vrf: "tenant-1"
+      - vlan_id: 3724
+        vni: 3724
+        description: "tenant-124 CP Server VLAN"
+        ip_address: "10.124.127.5/24"
+        vrr_address: "10.124.127.1/24"
+        vrf: "tenant-124"
+    
+    # VRF configurations
+    vrfs:
+      - name: "tenant-1"
+        vni: 4001
+      - name: "tenant-8"
+        vni: 4008
+      - name: "tenant-17"
+        vni: 4017
+      - name: "tenant-124"
+        vni: 4124
+      - name: "shared-cp"
+        vni: 304001
+    
+    # Bond interfaces
+    bonds:
+      - name: "bond_cpusvr06"
+        members: "swp11-12"
+        vlans: "1008,3701,3724"
+        description: ""
+      - name: "bond_cpusvr07"
+        members: "swp13-14"
+        access_vlan: 1017
+        description: "Inspur Server-Rafay"
+      - name: "bond_cpusvr08"
+        members: "swp15-16"
+        access_vlan: 1017
+        description: "Inspur Server-Rafay"
+      - name: "bond_cpusvr09"
+        members: "swp17-18"
+        access_vlan: 3254
+        description: "Inspur Server-Rafay"
+    
+    # Uplink interfaces
+    uplinks:
+      - interface: "swp49"
+        description: "Uplink To CP-Spine-01 Port-8"
+      - interface: "swp50"
+        description: "Uplink To CP-Spine-02 Port-8"
+
+  tasks:
+    # Task 1: Configure system settings
+    - name: Configure basic system settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set system hostname {{ hostname }}"
+          - "nv set system timezone Asia/Jakarta"
+          - "nv set system reboot mode cold"
+          - "nv set system ssh-server state enabled"
+          - "nv set system api state enabled"
+          - "nv set system config auto-save state enabled"
+
+    # Task 2: Configure management interface
+    - name: Configure management interface
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface eth0 type eth"
+          - "nv set interface eth0 ip address {{ mgmt_ip }}/24"
+          - "nv set interface eth0 ip gateway {{ mgmt_gateway }}"
+
+    # Task 3: Configure loopback interface
+    - name: Configure loopback interface
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface lo type loopback"
+          - "nv set interface lo ip address {{ loopback_ip }}/32"
+
+    # Task 4: Configure uplink interfaces
+    - name: Configure uplink interfaces
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface {{ item.interface }} type swp"
+          - "nv set interface {{ item.interface }} description '{{ item.description }}'"
+      loop: "{{ uplinks }}"
+
+    # Task 5: Configure bond interfaces
+    - name: Configure bond interfaces - basic settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface {{ item.name }} type bond"
+          - "nv set interface {{ item.name }} bond member {{ item.members }}"
+          - "nv set interface {{ item.name }} bond mode lacp"
+          - "nv set interface {{ item.name }} bond lacp-bypass on"
+          - "nv set interface {{ item.name }} bridge domain br_default stp admin-edge on"
+          - "nv set interface {{ item.name }} bridge domain br_default stp auto-edge off"
+          - "nv set interface {{ item.name }} bridge domain br_default stp bpdu-guard on"
+      loop: "{{ bonds }}"
+
+    # Task 6: Configure bond VLAN assignments
+    - name: Configure bond VLAN assignments - trunk ports
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface {{ item.name }} bridge domain br_default vlan {{ item.vlans }}"
+      loop: "{{ bonds }}"
+      when: item.vlans is defined
+
+    - name: Configure bond VLAN assignments - access ports
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface {{ item.name }} bridge domain br_default access {{ item.access_vlan }}"
+      loop: "{{ bonds }}"
+      when: item.access_vlan is defined
+
+    # Task 7: Configure bond descriptions
+    - name: Configure bond descriptions
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface {{ item.name }} description '{{ item.description }}'"
+      loop: "{{ bonds }}"
+      when: item.description != ""
+
+    # Task 8: Configure bridge domain
+    - name: Configure bridge domain settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set bridge domain br_default stp state up"
+          - "nv set bridge domain br_default stp priority 28672"
+
+    # Task 9: Configure VLAN to VNI mappings
+    - name: Configure VLAN to VNI mappings
+      nvidia.nvue.config:
+        commands:
+          - "nv set bridge domain br_default vlan {{ item.vlan_id }} vni {{ item.vni }}"
+      loop: "{{ vlans }}"
+
+    # Task 10: Configure VRFs
+    - name: Configure VRF EVPN settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set vrf {{ item.name }} evpn enable on"
+          - "nv set vrf {{ item.name }} evpn vni {{ item.vni }}"
+      loop: "{{ vrfs }}"
+
+    # Task 11: Configure VRF BGP settings
+    - name: Configure VRF BGP
+      nvidia.nvue.config:
+        commands:
+          - "nv set vrf {{ item.name }} router bgp enable on"
+          - "nv set vrf {{ item.name }} router bgp autonomous-system {{ bgp_asn }}"
+          - "nv set vrf {{ item.name }} router bgp router-id {{ router_id }}"
+          - "nv set vrf {{ item.name }} router bgp path-selection multipath aspath-ignore on"
+          - "nv set vrf {{ item.name }} router bgp address-family ipv4-unicast enable on"
+          - "nv set vrf {{ item.name }} router bgp address-family ipv4-unicast redistribute connected enable on"
+          - "nv set vrf {{ item.name }} router bgp address-family ipv4-unicast route-export to-evpn enable on"
+      loop: "{{ vrfs }}"
+
+    # Task 12: Configure SVI interfaces
+    - name: Configure SVI interfaces
+      nvidia.nvue.config:
+        commands:
+          - "nv set interface vlan{{ item.vlan_id }} type svi"
+          - "nv set interface vlan{{ item.vlan_id }} description '{{ item.description }}'"
+          - "nv set interface vlan{{ item.vlan_id }} vlan {{ item.vlan_id }}"
+          - "nv set interface vlan{{ item.vlan_id }} ip address {{ item.ip_address }}"
+          - "nv set interface vlan{{ item.vlan_id }} ip vrf {{ item.vrf }}"
+          - "nv set interface vlan{{ item.vlan_id }} ip vrr enable on"
+          - "nv set interface vlan{{ item.vlan_id }} ip vrr address {{ item.vrr_address }}"
+          - "nv set interface vlan{{ item.vlan_id }} ip vrr state up"
+          - "nv set interface vlan{{ item.vlan_id }} ip ipv6 enable off"
+      loop: "{{ vlans }}"
+
+    # Task 13: Configure EVPN settings
+    - name: Configure EVPN global settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set evpn enable on"
+          - "nv set evpn multihoming enable on"
+
+    # Task 14: Configure VXLAN settings
+    - name: Configure VXLAN/NVE settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set nve vxlan enable on"
+          - "nv set nve vxlan source address {{ loopback_ip }}"
+          - "nv set nve vxlan arp-nd-suppress on"
+          - "nv set nve vxlan encapsulation dscp action copy"
+          - "nv set nve vxlan decapsulation dscp action preserve"
+
+    # Task 15: Configure BGP underlay
+    - name: Configure BGP underlay
+      nvidia.nvue.config:
+        commands:
+          - "nv set router bgp enable on"
+          - "nv set router bgp autonomous-system {{ bgp_asn }}"
+          - "nv set router bgp router-id {{ router_id }}"
+          - "nv set vrf default router bgp enable on"
+          - "nv set vrf default router bgp path-selection multipath aspath-ignore on"
+
+    # Task 16: Configure BGP neighbors and peer groups
+    - name: Configure BGP peer groups and neighbors
+      nvidia.nvue.config:
+        commands:
+          - "nv set vrf default router bgp peer-group underlay remote-as external"
+          - "nv set vrf default router bgp peer-group underlay bfd enable on"
+          - "nv set vrf default router bgp peer-group underlay address-family l2vpn-evpn enable on"
+          - "nv set vrf default router bgp neighbor swp49-50 peer-group underlay"
+          - "nv set vrf default router bgp neighbor swp49-50 type unnumbered"
+
+    # Task 17: Configure BGP address families
+    - name: Configure BGP address families
+      nvidia.nvue.config:
+        commands:
+          - "nv set vrf default router bgp address-family ipv4-unicast enable on"
+          - "nv set vrf default router bgp address-family ipv4-unicast redistribute connected enable on"
+          - "nv set vrf default router bgp address-family ipv4-unicast redistribute connected route-map lo-to-bgp"
+          - "nv set vrf default router bgp address-family l2vpn-evpn enable on"
+
+    # Task 18: Configure route policies
+    - name: Configure route policies - prefix lists
+      nvidia.nvue.config:
+        commands:
+          - "nv set router policy prefix-list from_shared_cp_to_tenants rule 10 action permit"
+          - "nv set router policy prefix-list from_shared_cp_to_tenants rule 10 match 10.254.2.0/24 max-prefix-len 32"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 400 action permit"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 400 match 10.17.0.0/18 max-prefix-len 32"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 410 action permit"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 410 match 10.17.80.0/20 max-prefix-len 32"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 420 action permit"
+          - "nv set router policy prefix-list from_tenants_to_shared_cp rule 420 match 10.17.127.0/24 max-prefix-len 32"
+
+    # Task 19: Configure route maps
+    - name: Configure route maps
+      nvidia.nvue.config:
+        commands:
+          - "nv set router policy route-map lo-to-bgp rule 10 action permit"
+          - "nv set router policy route-map lo-to-bgp rule 10 match interface lo"
+          - "nv set router policy route-map lo-to-bgp rule 10 match type ipv4"
+          - "nv set router policy route-map into_shared_cp rule 10 action permit"
+          - "nv set router policy route-map into_shared_cp rule 10 match ip-prefix-list from_tenants_to_shared_cp"
+          - "nv set router policy route-map into_shared_cp rule 10 match type ipv4"
+          - "nv set router policy route-map into_tenants rule 10 action permit"
+          - "nv set router policy route-map into_tenants rule 10 match ip-prefix-list from_shared_cp_to_tenants"
+          - "nv set router policy route-map into_tenants rule 10 match type ipv4"
+
+    # Task 20: Configure shared-cp VRF specific settings
+    - name: Configure shared-cp VRF route import
+      nvidia.nvue.config:
+        commands:
+          - "nv set vrf shared-cp router bgp address-family ipv4-unicast route-import from-vrf enable on"
+          - "nv set vrf shared-cp router bgp address-family ipv4-unicast route-import from-vrf list tenant-17"
+          - "nv set vrf shared-cp router bgp address-family ipv4-unicast route-import from-vrf route-map into_shared_cp"
+
+    # Task 21: Configure VRR globally
+    - name: Configure VRR global settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set router vrr enable on"
+
+    # Task 22: Configure QoS RoCE
+    - name: Configure QoS RoCE settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set qos roce enable on"
+          - "nv set qos roce mode lossless"
+
+    # Task 23: Configure ACLs
+    - name: Configure ACL for DoS protection
+      nvidia.nvue.config:
+        commands:
+          - "nv set acl acl-default-dos rule 20 action deny"
+          - "nv set acl acl-default-dos rule 20 match ip dest-ip 103.67.43.0/29"
+          - "nv set acl acl-default-dos rule 20 match ip tcp dest-port 22"
+          - "nv set system control-plane acl acl-default-dos inbound"
+          - "nv set system control-plane acl acl-default-whitelist inbound"
+
+    # Task 24: Configure AAA settings
+    - name: Configure AAA and user management
+      nvidia.nvue.config:
+        commands:
+          - "nv set system aaa class nvapply action allow"
+          - "nv set system aaa class nvapply command-path / permission all"
+          - "nv set system aaa class nvshow action allow"
+          - "nv set system aaa class nvshow command-path / permission ro"
+          - "nv set system aaa class sudo action allow"
+          - "nv set system aaa class sudo command-path / permission all"
+          - "nv set system aaa role nvue-admin class nvapply"
+          - "nv set system aaa role nvue-monitor class nvshow"
+          - "nv set system aaa role system-admin class nvapply"
+          - "nv set system aaa role system-admin class sudo"
+          - "nv set system aaa user cumulus full-name cumulus,,,"
+          - "nv set system aaa user cumulus hashed-password '*'"
+          - "nv set system aaa user cumulus role system-admin"
+
+    # Task 25: Configure DNS and NTP services
+    - name: Configure DNS and NTP services
+      nvidia.nvue.config:
+        commands:
+          - "nv set service dns mgmt server 10.254.2.103"
+          - "nv set service dns mgmt server 10.254.2.104"
+          - "nv set service ntp mgmt server 10.254.2.103 iburst on"
+          - "nv set service ntp mgmt server 10.254.2.104 iburst on"
+
+    # Task 26: Configure WJH (What Just Happened)
+    - name: Configure WJH settings
+      nvidia.nvue.config:
+        commands:
+          - "nv set system wjh enable on"
+          - "nv set system wjh channel forwarding trigger l2"
+          - "nv set system wjh channel forwarding trigger l3"
+          - "nv set system wjh channel forwarding trigger tunnel"
+
+    # Task 27: Apply configuration
+    - name: Apply NVUE configuration
+      nvidia.nvue.config:
+        apply: true
+      register: apply_result
+
+    # Task 28: Display apply results
+    - name: Display configuration apply results
+      debug:
+        var: apply_result
+
+# Validation play
+- name: Validate EVPN Configuration
+  hosts: cumulus_leaf_switches
+  become: yes
+  tasks:
+    - name: Check BGP status
+      shell: nv show router bgp neighbor
+      register: bgp_status
+      changed_when: false
+
+    - name: Check EVPN VNI status
+      shell: nv show evpn vni
+      register: evpn_vni_status
+      changed_when: false
+
+    - name: Check VRF status
+      shell: nv show vrf
+      register: vrf_status
+      changed_when: false
+
+    - name: Check bridge VLAN status
+      shell: nv show bridge domain br_default vlan
+      register: bridge_vlan_status
+      changed_when: false
+
+    - name: Display validation results
+      debug:
+        msg:
+          - "BGP Status: {{ bgp_status.stdout_lines }}"
+          - "EVPN VNI Status: {{ evpn_vni_status.stdout_lines }}"
+          - "VRF Status: {{ vrf_status.stdout_lines }}"
+          - "Bridge VLAN Status: {{ bridge_vlan_status.stdout_lines }}"
