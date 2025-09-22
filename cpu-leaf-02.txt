@@ -1,5 +1,5 @@
 - name: Setup new switch
-  hosts: cpu-leaf-01
+  hosts: cpu-leaf-02
   connection: ansible.netcommon.httpapi
   gather_facts: false
   vars:
@@ -34,7 +34,7 @@
         state: merged
         revid: '{{ revision.revid }}'
         data:
-          hostname: 'cpu-leaf-01'
+          hostname: 'cpu-leaf-02'
 
     - name: Set interface
       nvidia.nvue.interface:
@@ -44,7 +44,7 @@
           - id: 'lo'
             ip:
               address:
-                - id: '10.255.0.13/32'
+                - id: '10.255.0.14/32'
 
     - name: Set evpn
       nvidia.nvue.evpn:
@@ -62,7 +62,7 @@
         data:
           enable: 'on'
           source:
-            address: '10.255.0.13'
+            address: '10.255.0.14'
           arp_nd_suppress: 'on'
           encapsulation:
             dscp:
@@ -87,8 +87,8 @@
         data:
           bgp:
             enable: 'on'
-            autonomous_system: 4200000013
-            router_id: '10.255.0.13'
+            autonomous_system: 4200000014
+            router_id: '10.255.0.14'
           vrr:
             enable: 'on'
 
@@ -108,9 +108,9 @@
                         enable: 'on'
                   l2vpn_evpn:
                     enable: 'on'
-                autonomous_system: 4200000013
+                autonomous_system: 4200000014
                 enable: 'on'
-                router_id: '10.255.0.13'
+                router_id: '10.255.0.14'
                 neighbor:
                   - id: 'swp49'
                     peer_group: 'underlay'
@@ -147,3 +147,4 @@
     - name: Print current config
       ansible.builtin.debug:
         msg: "{{ output }}"
+
